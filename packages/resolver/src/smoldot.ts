@@ -25,7 +25,7 @@ import {
 import { getSmProvider } from "polkadot-api/sm-provider";
 import type { JsonRpcProvider } from "polkadot-api";
 import { log } from "@dotli/shared/log";
-import { getNetwork } from "@dotli/config/network";
+import { getActiveServicesConfig, getNetwork } from "@dotli/config/network";
 import { m } from "@dotli/metrics/metrics";
 import * as S from "@dotli/metrics/spans";
 import {
@@ -315,13 +315,83 @@ export function terminateSmoldot(): void {
   teardownAllPersistence();
   smoldotInstance = null;
   relayChainPromise = null;
+  soloChainPromise = null;
   dappAssetHubPromise = null;
   bulletinChainPromise = null;
   peopleChainPromise = null;
   customRelayChainPromise = null;
 }
 
+// A solo network (`ServicesConfig.solo`) is ONE chain playing all four
+// roles under one genesis. There is no relay chain to attach to and no
+// second chain to add, so every role getter below funnels into
+// `getSoloChain()` instead of running its own `addChain`.
+//
+// This is what keeps the roles from fighting over the same genesis: smoldot
+// gets exactly one `addChain` call, carrying the UNION of the options the
+// co-resident roles need. Adding the same chain twice with different
+// options would give us two independent syncs of one chain, and whichever
+// role lost the race would silently run without its options (before this,
+// the People role's `statementStore` was the one that got dropped).
+//
+// Existing multi-chain networks never take this path: `solo` is undefined
+// for them, so their relay/parachain flow is untouched.
+let soloChainPromise: Promise<SmoldotChain> | null = null;
+
+function isSoloNetwork(): boolean {
+  return getActiveServicesConfig().solo === true;
+}
+
+async function createSoloChain(): Promise<SmoldotChain> {
+  // The solo chain's spec is fetched through the Asset Hub getter: on a
+  // solo network every role slot names the same chain, and Asset Hub is
+  // the role the resolver itself reads from.
+  const [chainSpec, databaseContent] = await Promise.all([
+    getAssetHubPaseoChainSpec(),
+    loadChainDb(dbKeyFor("solo")),
+  ]);
+  const warm = databaseContent !== null;
+  log.warn(
+    `[dot.li smoldot] Adding solo chain (${warm ? "WARM" : "COLD"} start${warm ? `, ${String(databaseContent.length)} bytes` : ""})`,
+  );
+  m.breadcrumb("Adding solo chain", { warm: String(warm) });
+  const chain = await getSmoldot().addChain({
+    chainSpec,
+    // No `potentialRelayChains`: a solo chain is not a parachain, and
+    // passing an empty/foreign relay set makes smoldot reject the spec.
+    // Union of every role's options — today only the People role has any.
+    statementStore: { maxSeenStatements: 65536 },
+    ...(databaseContent !== null ? { databaseContent } : {}),
+  });
+  return attachPersistence("solo", chain);
+}
+
+/**
+ * The single chain a solo network exposes, added to smoldot exactly once.
+ *
+ * Shared by every role, so callers must not remove it — role getters hand
+ * out `makeNonRemovingChain` wrappers.
+ */
+function getSoloChain(): Promise<SmoldotChain> {
+  // `createSoloChain` is async, so a synchronous throw from the chain-spec
+  // lookup (which is how an un-generated `commons` spec surfaces) arrives
+  // here as a rejection and clears the cache like any other failure.
+  soloChainPromise ??= createSoloChain().catch((error: unknown) => {
+    soloChainPromise = null;
+    m.count(S.BOOTNODE_ERROR, { chain: "solo" });
+    throw error;
+  });
+  return soloChainPromise;
+}
+
 export function getRelayChain(): Promise<SmoldotChain> {
+  // On a solo network the relay slot aliases the one chain. Callers that
+  // await this as a bootstrap step (resolve.ts, the protocol warmup) then
+  // warm the real chain instead of blocking on a relay that doesn't exist.
+  if (isSoloNetwork()) {
+    return getSoloChain().then((chain) => makeNonRemovingChain(chain));
+  }
+
   // Clear the cached promise on rejection so the next call retries
   // against a fresh smoldot / chain-spec fetch instead of handing the
   // same dead rejection to every caller forever.
@@ -361,6 +431,10 @@ let bulletinChainPromise: Promise<SmoldotChain> | null = null;
  * the chain instead of permanently caching the failure.
  */
 export function getBulletinChain(): Promise<SmoldotChain> {
+  if (isSoloNetwork()) {
+    return getSoloChain().then((chain) => makeNonRemovingChain(chain));
+  }
+
   bulletinChainPromise ??= Promise.all([
     getRelayChain(),
     getBulletinPaseoChainSpec(),
@@ -421,7 +495,67 @@ let peopleChainPromise: Promise<SmoldotChain> | null = null;
  * rejection so the failure isn't permanently cached across a live
  * session. The next access rebuilds against a fresh smoldot chain.
  */
+/** A ChainService role in a network's {@link ServicesConfig}. */
+export type ChainRole = "relay" | "assethub" | "bulletin" | "people";
+
+let sharedRoleChainPromise: Promise<SmoldotChain> | null = null;
+
+/**
+ * Add the single smoldot chain backing a shared-genesis network — e.g. a
+ * solo Aura+GRANDPA chain serving multiple roles (assethub/bulletin/people)
+ * under one genesis. Added ONCE with the union of every matched role's
+ * `addChain` options, so no role's options (e.g. People's `statementStore`)
+ * are silently dropped by picking just the first matching role.
+ *
+ * When `roles` includes `"relay"` the chain is self-hosting (it IS the
+ * relay for every other role sharing its genesis), so `potentialRelayChains`
+ * is omitted rather than awaiting `getRelayChain()` on itself.
+ */
+export function getSharedRoleChain(
+  roles: readonly ChainRole[],
+): Promise<SmoldotChain> {
+  sharedRoleChainPromise ??= Promise.all([
+    // A shared-genesis network publishes one chain spec; every role's URL
+    // resolves to the same file (see chain-specs/index.ts), so any one
+    // role's getter fetches the right spec here.
+    getAssetHubPaseoChainSpec(),
+    loadChainDb(dbKeyFor("shared")),
+    roles.includes("relay") ? Promise.resolve(null) : getRelayChain(),
+  ])
+    .then(([chainSpec, databaseContent, relayChain]) => {
+      const warm = databaseContent !== null;
+      log.warn(
+        `[dot.li smoldot] Adding shared role chain (${roles.join("+")}) (${warm ? "WARM" : "COLD"} start${warm ? `, ${String(databaseContent.length)} bytes` : ""})`,
+      );
+      m.breadcrumb("Adding shared role chain", {
+        roles: roles.join("+"),
+        warm: String(warm),
+      });
+      return getSmoldot().addChain({
+        chainSpec,
+        ...(relayChain !== null ? { potentialRelayChains: [relayChain] } : {}),
+        ...(roles.includes("people")
+          ? { statementStore: { maxSeenStatements: 65536 } }
+          : {}),
+        ...(databaseContent !== null ? { databaseContent } : {}),
+      });
+    })
+    .then((chain) => attachPersistence("shared", chain))
+    .catch((error: unknown) => {
+      sharedRoleChainPromise = null;
+      m.count(S.BOOTNODE_ERROR, { chain: "shared" });
+      throw error;
+    });
+  return sharedRoleChainPromise;
+}
+
 export function getPeopleChain(): Promise<SmoldotChain> {
+  // The solo chain is added with the statement-store option already merged
+  // in, so the People role needs no chain of its own.
+  if (isSoloNetwork()) {
+    return getSoloChain().then((chain) => makeNonRemovingChain(chain));
+  }
+
   if (peopleChainPromise !== null) {
     return peopleChainPromise;
   }
@@ -523,6 +657,13 @@ let dappAssetHubPromise: Promise<SmoldotChain> | null = null;
  * without this subsequent providers would reference a destroyed chain.
  */
 export function getDappAssetHubChain(): Promise<SmoldotChain> {
+  // Solo: the Asset Hub role is the shared chain. It must survive a dApp
+  // disconnect (the other three roles are still using it), so it is handed
+  // out non-removing rather than through the removing wrapper below.
+  if (isSoloNetwork()) {
+    return getSoloChain().then((chain) => makeNonRemovingChain(chain));
+  }
+
   dappAssetHubPromise ??= createAssetHubChain(getRelayChain())
     .then((chain) => ({
       sendJsonRpc: chain.sendJsonRpc.bind(chain),

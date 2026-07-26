@@ -30,6 +30,67 @@ export function isChainSupported(genesisHash: string): boolean {
   return getActiveSupportedGenesisHashes().has(genesisHash.toLowerCase());
 }
 
+/** The service roles a network's config declares, keyed as in `ServicesConfig`. */
+type ChainRole = "assethub" | "relay" | "bulletin" | "people";
+
+/**
+ * Match order. Identical to the ordered if-chain this replaced, so on a
+ * network whose four roles have four distinct genesis hashes (every
+ * relay+parachain network) resolution is unchanged.
+ */
+const ROLE_ORDER: readonly ChainRole[] = [
+  "assethub",
+  "relay",
+  "bulletin",
+  "people",
+];
+
+/**
+ * How much a role adds to the shared chain's smoldot options. When several
+ * roles share one genesis they are ONE chain in smoldot, so we must resolve
+ * through the role whose getter asks for the superset of options — the
+ * People role carries `statementStore`, the others carry nothing extra.
+ *
+ * Under the ordered if-chain this was the actual bug: with all four roles on
+ * one genesis, Asset Hub matched first and every request — including the
+ * People role's — got a chain added without a statement store.
+ *
+ * The union itself is realized in `@dotli/resolver/smoldot`: on a `solo`
+ * network all four getters resolve to a single `addChain` carrying every
+ * role's options, so the ranking here only decides which getter to call.
+ */
+const ROLE_OPTION_RANK: Record<ChainRole, number> = {
+  assethub: 0,
+  relay: 0,
+  bulletin: 0,
+  people: 1,
+};
+
+const ROLE_PROVIDER: Record<ChainRole, () => JsonRpcProvider> = {
+  assethub: () => {
+    log.warn("[dot.li chains] Returning shared Asset Hub provider");
+    return getDappAssetHubProvider();
+  },
+  relay: () => {
+    log.warn("[dot.li chains] Returning shared relay chain provider");
+    return getSmProvider(() =>
+      getRelayChain().then((chain) => makeNonRemovingChain(chain)),
+    );
+  },
+  bulletin: () => {
+    log.warn("[dot.li chains] Returning Bulletin Paseo provider (smoldot)");
+    return getSmProvider(() =>
+      getBulletinChain().then((chain) => makeNonRemovingChain(chain)),
+    );
+  },
+  people: () => {
+    log.warn("[dot.li chains] Returning People Paseo provider (smoldot)");
+    return getSmProvider(() =>
+      getPeopleChain().then((chain) => makeNonRemovingChain(chain)),
+    );
+  },
+};
+
 /**
  * Create a JsonRpcProvider for a given genesis hash.
  *
@@ -37,6 +98,10 @@ export function isChainSupported(genesisHash: string): boolean {
  * isolation so dApp connections cannot interfere with the resolver.
  * This means no duplicate parachain sync: the resolver's Asset Hub is
  * already synced by the time a dApp loads, so chain queries work immediately.
+ *
+ * Resolution is per ROLE, not first-genesis-match: a solo network declares
+ * the same genesis in all four role slots, and picking the first match would
+ * always answer "Asset Hub" and drop the other roles' smoldot options.
  */
 export function createChainProvider(
   genesisHash: string,
@@ -44,32 +109,24 @@ export function createChainProvider(
   const key = genesisHash.toLowerCase();
   const cfg = getActiveServicesConfig();
 
-  if (key === cfg.assethub.genesis.toLowerCase()) {
-    log.warn("[dot.li chains] Returning shared Asset Hub provider");
-    return getDappAssetHubProvider();
+  const roles = ROLE_ORDER.filter(
+    (role) => cfg[role].genesis.toLowerCase() === key,
+  );
+
+  if (roles.length === 0) {
+    log.warn(`[dot.li chains] Unsupported chain: ${genesisHash}`);
+    return null;
   }
 
-  if (key === cfg.relay.genesis.toLowerCase()) {
-    log.warn("[dot.li chains] Returning shared relay chain provider");
-    return getSmProvider(() =>
-      getRelayChain().then((chain) => makeNonRemovingChain(chain)),
+  const role = roles.reduce((best, candidate) =>
+    ROLE_OPTION_RANK[candidate] > ROLE_OPTION_RANK[best] ? candidate : best,
+  );
+
+  if (roles.length > 1) {
+    log.warn(
+      `[dot.li chains] ${String(roles.length)} roles share this genesis (${roles.join(", ")}), resolving as "${role}"`,
     );
   }
 
-  if (key === cfg.bulletin.genesis.toLowerCase()) {
-    log.warn("[dot.li chains] Returning Bulletin Paseo provider (smoldot)");
-    return getSmProvider(() =>
-      getBulletinChain().then((chain) => makeNonRemovingChain(chain)),
-    );
-  }
-
-  if (key === cfg.people.genesis.toLowerCase()) {
-    log.warn("[dot.li chains] Returning People Paseo provider (smoldot)");
-    return getSmProvider(() =>
-      getPeopleChain().then((chain) => makeNonRemovingChain(chain)),
-    );
-  }
-
-  log.warn(`[dot.li chains] Unsupported chain: ${genesisHash}`);
-  return null;
+  return ROLE_PROVIDER[role]();
 }
