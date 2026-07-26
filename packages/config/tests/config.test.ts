@@ -11,6 +11,8 @@ import {
 import {
   NETWORK_NAME_TO_SERVICES_CONFIG,
   NetworkName,
+  isValidNetwork,
+  listValidNetworks,
 } from "@dotli/config/network";
 
 describe("config constants", () => {
@@ -127,6 +129,39 @@ describe("config constants", () => {
       expect(isSandboxOrigin("garbage")).toBe(false);
       expect(isSandboxOrigin("")).toBe(false);
       expect(isSandboxOrigin(`name.app.${BASE_DOMAIN}`)).toBe(false);
+    });
+  });
+
+  // `commons` (the solo cord-commons network) must be a first-class network
+  // name: valid per `isValidNetwork`, listed by `listValidNetworks` (the
+  // single source of truth other modules build error messages from), and
+  // configured as `solo` with a genesis that is deliberately a placeholder
+  // (see `COMMONS_GENESIS_PLACEHOLDER`'s doc comment in network.ts) rather
+  // than a real, soon-stale hash.
+  describe("commons network", () => {
+    it("is a valid network name", () => {
+      expect(isValidNetwork(NetworkName.COMMONS)).toBe(true);
+    });
+
+    it("is included in listValidNetworks", () => {
+      expect(listValidNetworks()).toContain(NetworkName.COMMONS);
+    });
+
+    it("is configured as a solo network", () => {
+      expect(NETWORK_NAME_TO_SERVICES_CONFIG[NetworkName.COMMONS].solo).toBe(
+        true,
+      );
+    });
+
+    it("declares the same placeholder genesis for all four roles", () => {
+      const cfg = NETWORK_NAME_TO_SERVICES_CONFIG[NetworkName.COMMONS];
+      expect(cfg.relay.genesis).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(cfg.assethub.genesis).toBe(cfg.relay.genesis);
+      expect(cfg.bulletin.genesis).toBe(cfg.relay.genesis);
+      expect(cfg.people.genesis).toBe(cfg.relay.genesis);
+      // Spelled "commons" (c0117715) so it is greppable and unmistakably
+      // synthetic rather than a captured real hash.
+      expect(cfg.relay.genesis).toContain("c0117715");
     });
   });
 });
