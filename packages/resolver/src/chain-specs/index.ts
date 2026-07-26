@@ -48,6 +48,20 @@ const allChainSpecs = import.meta.glob<string>("./*.json", {
   eager: true,
 });
 
+// The `commons` network is a solo chain whose spec is generated per
+// deployment (it embeds that instance's own genesis and bootnodes), so no
+// spec for it can ship in this repo. Every smoldot code path therefore
+// dead-ends here for `commons`; the rpc-gateway backend never reaches it
+// because it talks to a WSS endpoint and never starts smoldot at all.
+//
+// This throws rather than returning a dummy URL so the failure names the
+// fix instead of surfacing as an opaque smoldot chain-spec parse error.
+function commonsChainSpecUnavailable(): never {
+  throw new Error(
+    "commons smoldot path requires a generated chainspec — use rpc-gateway or generate per README-commons.md",
+  );
+}
+
 // Paseo-next V1 and V2 share the Paseo relay. Previewnet runs its own Paseo
 // Local relay. Exhaustive, so any new network must declare its relay rather
 // than silently inheriting Paseo.
@@ -58,6 +72,8 @@ function relayUrlFor(network: Network): string {
       return paseoUrl;
     case "previewnet":
       return previewnetRelayUrl;
+    case "commons":
+      return commonsChainSpecUnavailable();
   }
 }
 
@@ -69,6 +85,8 @@ function assetHubUrlFor(network: Network): string {
       return assetHubPaseoV2Url;
     case "previewnet":
       return assetHubPreviewnetUrl;
+    case "commons":
+      return commonsChainSpecUnavailable();
   }
 }
 
@@ -80,6 +98,8 @@ function bulletinUrlFor(network: Network): string {
       return bulletinPaseoV2Url;
     case "previewnet":
       return bulletinPreviewnetUrl;
+    case "commons":
+      return commonsChainSpecUnavailable();
   }
 }
 
@@ -91,6 +111,8 @@ function peopleUrlFor(network: Network): string {
       return peoplePaseoV2Url;
     case "previewnet":
       return peoplePreviewnetUrl;
+    case "commons":
+      return commonsChainSpecUnavailable();
   }
 }
 
