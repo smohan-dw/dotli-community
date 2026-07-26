@@ -495,60 +495,6 @@ let peopleChainPromise: Promise<SmoldotChain> | null = null;
  * rejection so the failure isn't permanently cached across a live
  * session. The next access rebuilds against a fresh smoldot chain.
  */
-/** A ChainService role in a network's {@link ServicesConfig}. */
-export type ChainRole = "relay" | "assethub" | "bulletin" | "people";
-
-let sharedRoleChainPromise: Promise<SmoldotChain> | null = null;
-
-/**
- * Add the single smoldot chain backing a shared-genesis network — e.g. a
- * solo Aura+GRANDPA chain serving multiple roles (assethub/bulletin/people)
- * under one genesis. Added ONCE with the union of every matched role's
- * `addChain` options, so no role's options (e.g. People's `statementStore`)
- * are silently dropped by picking just the first matching role.
- *
- * When `roles` includes `"relay"` the chain is self-hosting (it IS the
- * relay for every other role sharing its genesis), so `potentialRelayChains`
- * is omitted rather than awaiting `getRelayChain()` on itself.
- */
-export function getSharedRoleChain(
-  roles: readonly ChainRole[],
-): Promise<SmoldotChain> {
-  sharedRoleChainPromise ??= Promise.all([
-    // A shared-genesis network publishes one chain spec; every role's URL
-    // resolves to the same file (see chain-specs/index.ts), so any one
-    // role's getter fetches the right spec here.
-    getAssetHubPaseoChainSpec(),
-    loadChainDb(dbKeyFor("shared")),
-    roles.includes("relay") ? Promise.resolve(null) : getRelayChain(),
-  ])
-    .then(([chainSpec, databaseContent, relayChain]) => {
-      const warm = databaseContent !== null;
-      log.warn(
-        `[dot.li smoldot] Adding shared role chain (${roles.join("+")}) (${warm ? "WARM" : "COLD"} start${warm ? `, ${String(databaseContent.length)} bytes` : ""})`,
-      );
-      m.breadcrumb("Adding shared role chain", {
-        roles: roles.join("+"),
-        warm: String(warm),
-      });
-      return getSmoldot().addChain({
-        chainSpec,
-        ...(relayChain !== null ? { potentialRelayChains: [relayChain] } : {}),
-        ...(roles.includes("people")
-          ? { statementStore: { maxSeenStatements: 65536 } }
-          : {}),
-        ...(databaseContent !== null ? { databaseContent } : {}),
-      });
-    })
-    .then((chain) => attachPersistence("shared", chain))
-    .catch((error: unknown) => {
-      sharedRoleChainPromise = null;
-      m.count(S.BOOTNODE_ERROR, { chain: "shared" });
-      throw error;
-    });
-  return sharedRoleChainPromise;
-}
-
 export function getPeopleChain(): Promise<SmoldotChain> {
   // The solo chain is added with the statement-store option already merged
   // in, so the People role needs no chain of its own.
