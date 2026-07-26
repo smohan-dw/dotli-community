@@ -85,6 +85,11 @@ const ROLE_PROVIDER: Record<ChainRole, () => JsonRpcProvider> = {
   },
   people: () => {
     log.warn("[dot.li chains] Returning People Paseo provider (smoldot)");
+    // On a solo network `getPeopleChain()` already returns a non-removing
+    // chain (it aliases the shared solo chain); this wrap is then a no-op
+    // re-wrap, kept because the non-solo path still needs it — `getSmProvider`
+    // calls `.remove()` on disconnect, and the raw People chain there is a
+    // real, still-removable shared singleton.
     return getSmProvider(() =>
       getPeopleChain().then((chain) => makeNonRemovingChain(chain)),
     );
