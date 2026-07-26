@@ -21,7 +21,7 @@
 //   Required:
 //     ?cid=<IPFS content id the host resolved from the dotns label>
 //     ?chainBackend=<"smoldot-direct" | "smoldot-shared-worker" | "rpc-gateway">
-//     ?network=<"paseo-next-v1" | "paseo-next-v2">
+//     ?network=<any name in `listValidNetworks()` from ./network>
 //
 //   Optional:
 //     ?skipArchiveCache=<"0" | "1">
@@ -32,7 +32,7 @@
 // have the validator reject unmatched versions so stale host builds
 // don't feed malformed params to fresh sandbox deploys.
 
-import { isValidNetwork, type Network } from "./network";
+import { isValidNetwork, listValidNetworks, type Network } from "./network";
 
 export const SANDBOX_SCHEMA_VERSION = 3;
 
@@ -156,7 +156,7 @@ export function validateSandboxParams(
   if (!isValidNetwork(network)) {
     return {
       ok: false,
-      reason: `Unknown network "${network}". Expected "paseo-next-v1", "paseo-next-v2", or "previewnet".`,
+      reason: `Unknown network "${network}". Expected one of: ${listValidNetworks().join(", ")}.`,
     };
   }
 

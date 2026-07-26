@@ -7,6 +7,7 @@ export const NetworkName = {
   PASEO_NEXT_V1: "paseo-next-v1",
   PASEO_NEXT_V2: "paseo-next-v2",
   PREVIEW_NET: "previewnet",
+  COMMONS: "commons",
 } as const;
 
 export type NetworkName = (typeof NetworkName)[keyof typeof NetworkName];
@@ -42,6 +43,20 @@ export interface ServicesConfig {
   readonly bulletin: BulletinService;
   readonly people: ChainService;
   readonly dotns: DotnsContracts;
+  /**
+   * True for a solo Aura+GRANDPA chain that plays all four roles (relay,
+   * assethub, bulletin, people) under one genesis instead of a relay +
+   * parachains topology. When set:
+   *  - `relay`, `assethub`, `bulletin`, and `people` all carry the SAME
+   *    genesis hash (the solo chain's own).
+   *  - smoldot never fetches or adds a separate relay chain for this
+   *    network: `getRelayChain()` is not called, and `addChain` omits
+   *    `potentialRelayChains` for every chain added on this network.
+   *  - the resolver's role-union logic (`@dotli/resolver/chains`) adds the
+   *    shared genesis to smoldot exactly once, with the merged options every
+   *    co-resident role needs (e.g. the People role's `statementStore`).
+   */
+  readonly solo?: true;
 }
 
 export const NETWORK_NAME_TO_SERVICES_CONFIG: Record<
@@ -156,15 +171,71 @@ export const NETWORK_NAME_TO_SERVICES_CONFIG: Record<
       storageSlots: { REGISTRY_RECORDS: 0, CONTENTHASH: 0, TEXT_RECORDS: 1 },
     },
   },
+  // CORD Commons: a single solo Aura+GRANDPA node that serves every role.
+  // All four role slots therefore carry the SAME genesis and the SAME RPC
+  // endpoint — see `solo` on ServicesConfig for what that changes downstream.
+  //
+  // EVERY VALUE BELOW IS DEPLOYMENT-SPECIFIC AND MUST BE RE-CHECKED BEFORE
+  // USE. They are captured from one local `cord-commons --dev` run, not
+  // portable constants: a chain built from a different runtime gets a
+  // different genesis, and a fresh contract deploy gets its own addresses.
+  // README-commons.md at the repo root documents how to re-derive each one.
+  [NetworkName.COMMONS]: {
+    label: "CORD Commons (local)",
+    description: "Solo cord-commons dev node (assethub + bulletin + people)",
+    relay: {
+      genesis:
+        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      rpcs: ["ws://127.0.0.1:9944"],
+    },
+    assethub: {
+      genesis:
+        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      rpcs: ["ws://127.0.0.1:9944"],
+    },
+    bulletin: {
+      genesis:
+        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      rpcs: ["ws://127.0.0.1:9944"],
+      ipfsGateways: ["http://127.0.0.1:8080"],
+    },
+    people: {
+      genesis:
+        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      rpcs: ["ws://127.0.0.1:9944"],
+    },
+    dotns: {
+      DOTNS_REGISTRY: "0x7f717C5870410CB38dCaa6237cDFd4886b29f341",
+      DOTNS_CONTENT_RESOLVER: "0xdfc6973a0de0e40cDb62589951d551b8e926feC5",
+      storageSlots: { REGISTRY_RECORDS: 0, CONTENTHASH: 0, TEXT_RECORDS: 1 },
+    },
+    solo: true,
+  },
 };
 
 export const NETWORK_KEY = "dotli:network";
 
-const VALID_NETWORKS: ReadonlySet<string> = new Set<Network>([
+const VALID_NETWORK_LIST: readonly Network[] = [
   NetworkName.PASEO_NEXT_V1,
   NetworkName.PASEO_NEXT_V2,
   NetworkName.PREVIEW_NET,
-]);
+  NetworkName.COMMONS,
+];
+
+const VALID_NETWORKS: ReadonlySet<string> = new Set<Network>(
+  VALID_NETWORK_LIST,
+);
+
+/**
+ * Every network name this build accepts, in declaration order.
+ *
+ * Exported so error messages elsewhere (e.g. the host-to-sandbox contract
+ * validator) can name the accepted values without keeping their own copy of
+ * the list, which drifts the moment a network is added.
+ */
+export function listValidNetworks(): readonly Network[] {
+  return VALID_NETWORK_LIST;
+}
 
 /**
  * Networks this deployment supports, set at build time via the required
