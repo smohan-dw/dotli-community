@@ -59,6 +59,26 @@ export interface ServicesConfig {
   readonly solo?: true;
 }
 
+/**
+ * NOT A REAL GENESIS HASH — fill this in before pointing a build at a live
+ * cord-commons instance (README-commons.md at this repo's root has the
+ * two-command procedure).
+ *
+ * cord-commons dev and local chains regenerate genesis on every fresh start
+ * (`--dev`, `--tmp`, and each new `scripts/local-testnet.sh` run mint a new
+ * one), so there is no value that could be committed here and still be
+ * correct tomorrow. Committing one from a past run would be worse than this
+ * sentinel: it looks authoritative, and when it inevitably fails to match it
+ * fails as an opaque "Unsupported chain: 0x…" rather than as an obvious
+ * "nobody filled this in".
+ *
+ * Shaped as valid 0x + 64 lowercase hex so it satisfies the genesis-format
+ * invariants the test suite asserts across every network, and spelled
+ * `c0117715` ("commons") so it is greppable and unmistakably synthetic.
+ */
+const COMMONS_GENESIS_PLACEHOLDER =
+  "0xc011771500000000000000000000000000000000000000000000000000000000";
+
 export const NETWORK_NAME_TO_SERVICES_CONFIG: Record<
   NetworkName,
   ServicesConfig
@@ -176,32 +196,31 @@ export const NETWORK_NAME_TO_SERVICES_CONFIG: Record<
   // endpoint — see `solo` on ServicesConfig for what that changes downstream.
   //
   // EVERY VALUE BELOW IS DEPLOYMENT-SPECIFIC AND MUST BE RE-CHECKED BEFORE
-  // USE. They are captured from one local `cord-commons --dev` run, not
-  // portable constants: a chain built from a different runtime gets a
-  // different genesis, and a fresh contract deploy gets its own addresses.
+  // USE — none of them is a portable constant. The genesis is a placeholder
+  // that MUST be replaced (see COMMONS_GENESIS_PLACEHOLDER above). The dotns
+  // addresses are real, from the main repo's docs/deployments/commons-dev.json,
+  // and are reproducible only for a chain that re-ran the same deploy
+  // pipeline in the same order; a fresh deploy gets its own set. The
+  // endpoints assume the node and IPFS gateway run on this machine.
   // README-commons.md at the repo root documents how to re-derive each one.
   [NetworkName.COMMONS]: {
     label: "CORD Commons (local)",
     description: "Solo cord-commons dev node (assethub + bulletin + people)",
     relay: {
-      genesis:
-        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      genesis: COMMONS_GENESIS_PLACEHOLDER,
       rpcs: ["ws://127.0.0.1:9944"],
     },
     assethub: {
-      genesis:
-        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      genesis: COMMONS_GENESIS_PLACEHOLDER,
       rpcs: ["ws://127.0.0.1:9944"],
     },
     bulletin: {
-      genesis:
-        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      genesis: COMMONS_GENESIS_PLACEHOLDER,
       rpcs: ["ws://127.0.0.1:9944"],
       ipfsGateways: ["http://127.0.0.1:8080"],
     },
     people: {
-      genesis:
-        "0xd118974f09ec250df80d2bb0851227e91a2195f135245bc1e22ec72d18f403d6",
+      genesis: COMMONS_GENESIS_PLACEHOLDER,
       rpcs: ["ws://127.0.0.1:9944"],
     },
     dotns: {
